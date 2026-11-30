@@ -1,13 +1,15 @@
 /*
  * ==============================================================================
  * FILE: BleConnectionManager.kt
- * CURRENT VERSION: v1.0.25
+ * CURRENT VERSION: v1.0.26
  * CHANGELOG:
  *   - v1.0.2: Initial BleConnectionManager interface.
  *   - v1.0.12: Added bondState, bond(), and unbond() for manual BLE bonding control.
  *   - v1.0.23: Renamed disconnect() -> disconnectAndClose() to avoid colliding with
  *              Nordic BleManager.disconnect(): DisconnectRequest.
  *   - v1.0.25: Restored versioned changelog header & KDoc alongside v1.0.23 fix.
+ *   - v1.0.26: Added targetAddress StateFlow and retryLastConnection() for nRF
+ *              Connect-style connection tab controls.
  * HOW IT WORKS:
  *   Defines the coroutine-first BLE central contract implemented by
  *   NordicBleConnectionManager and faked in unit tests.
@@ -28,8 +30,10 @@ interface BleConnectionManager {
     val connectionState: StateFlow<ConnectionState>
     val bondState: StateFlow<BondState>
     val discoveredServices: StateFlow<List<GattServiceInfo>>
+    val targetAddress: StateFlow<String?> get() = kotlinx.coroutines.flow.MutableStateFlow(null)
     suspend fun connect(address: String, autoConnect: Boolean = false)
     suspend fun disconnectAndClose()
+    suspend fun retryLastConnection() {}
     suspend fun bond(): Result<Unit>
     suspend fun unbond(): Result<Unit>
     suspend fun refreshGattCache()

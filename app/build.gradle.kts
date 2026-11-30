@@ -3,7 +3,11 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+// CI sets APP_VERSION_NUMBER=$((github.run_number + 9)) so Run 18 -> v1.0.27, Run 19 -> v1.0.28, etc.
+val appVersionNumber = System.getenv("APP_VERSION_NUMBER")?.toIntOrNull()
+    ?: System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()?.plus(9)
+    ?: 26
+val githubRepo = System.getenv("GITHUB_REPOSITORY")?.takeIf { it.isNotBlank() } ?: "dannwold/BleForge"
 
 android {
     namespace = "com.bleforge.app"
@@ -12,10 +16,9 @@ android {
         applicationId = "com.bleforge.app"
         minSdk = 31
         targetSdk = 37
-        versionCode = ciRunNumber
-        versionName = "1.0.$ciRunNumber"
-        // Set to "your-github-username/your-repo-name" to enable in-app GitHub Release updates
-        buildConfigField("String", "GITHUB_REPO", "\"\"")
+        versionCode = appVersionNumber
+        versionName = "1.0.$appVersionNumber"
+        buildConfigField("String", "GITHUB_REPO", "\"$githubRepo\"")
     }
     buildFeatures {
         compose = true

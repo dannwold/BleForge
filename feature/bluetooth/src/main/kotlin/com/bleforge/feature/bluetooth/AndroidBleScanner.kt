@@ -1,13 +1,14 @@
 /*
  * ==============================================================================
  * FILE: AndroidBleScanner.kt
- * CURRENT VERSION: v1.0.21
+ * CURRENT VERSION: v1.0.26
  * CHANGELOG:
  *   - v1.0.1: Initial BluetoothLeScanner wrapper with ScanRateLimiter & SecurityException guards.
  *   - v1.0.9: Appended detailed KDoc & inline comments explaining Android 12-17 scan throttling.
  *   - v1.0.21: Capped deviceMap at 250 entries (evicting weakest RSSI) to prevent
  *              unbounded memory growth during dense BLE scans, and added
  *              onBluetoothDisabled() helper for BluetoothAdapter state changes.
+ *   - v1.0.26: Emits scan lifecycle events (start, stop, throttled, errors) to BleLogStore.
  *
  * HOW THIS SCANNER WORKS:
  *   - Checks BluetoothAdapter state & runtime permissions before calling startScan().
@@ -29,6 +30,7 @@ import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.os.ParcelUuid
 import com.bleforge.core.model.BleDevice
+import com.bleforge.core.model.BleLogLevel
 import com.bleforge.core.model.ScanState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -69,6 +71,7 @@ class AndroidBleScanner(
                 manufacturerId = mfgId
             )
             synchronized(deviceMap) {
+                val isNew = !deviceMap.containsKey(model.address)
                 deviceMap[model.address] = model
                 // Cap in-memory scan cache so dense environments don't bloat memory or UI sorting.
                 if (deviceMap.size > maxCachedDevices) {
@@ -78,11 +81,15 @@ class AndroidBleScanner(
                     }
                 }
                 _discoveredDevices.value = deviceMap.values.sortedByDescending { it.rssi }
+                if (isNew) {
+                    BleLogStore.log(BleLogLevel.VERBOSE, "SCAN", "Found $name (${device.address}) RSSI=${result.rssi} connectable=${result.isConnectable}")
+                }
             }
         }
 
         override fun onScanFailed(errorCode: Int) {
             _scanState.value = ScanState.Error("BLE scan failed (code=$errorCode)")
+            BleLogStore.log(BleLogLevel.ERROR, "SCAN", "Scan failed with errorCode=$errorCode")
         }
     }
 
@@ -94,18 +101,21 @@ class AndroidBleScanner(
         val adapter = btManager?.adapter
         if (adapter == null || !adapter.isEnabled) {
             _scanState.value = ScanState.Error("Bluetooth is turned off or unavailable.")
+            BleLogStore.log(BleLogLevel.WARN, "SCAN", "Cannot scan: Bluetooth adapter disabled")
             return
         }
 
         val scanner = adapter.bluetoothLeScanner
         if (scanner == null) {
             _scanState.value = ScanState.Error("BLE scanner unavailable.")
+            BleLogStore.log(BleLogLevel.ERROR, "SCAN", "BluetoothLeScanner is null")
             return
         }
 
         val waitMs = rateLimiter.tryAcquire()
         if (waitMs > 0L) {
             _scanState.value = ScanState.Throttled(waitMs)
+            BleLogStore.log(BleLogLevel.WARN, "SCAN", "Rate guard active: wait ${waitMs}ms")
             return
         }
 
@@ -121,10 +131,13 @@ class AndroidBleScanner(
             _discoveredDevices.value = emptyList()
             scanner.startScan(filters, settings, callback)
             _scanState.value = ScanState.Scanning
+            BleLogStore.log(BleLogLevel.INFO, "SCAN", "Started LOW_LATENCY BLE sweep (filters=${filters.size})")
         } catch (se: SecurityException) {
             _scanState.value = ScanState.Error("Missing Bluetooth scan permission: ${se.message}")
+            BleLogStore.log(BleLogLevel.ERROR, "SCAN", "SecurityException: ${se.message}")
         } catch (t: Throwable) {
             _scanState.value = ScanState.Error("Failed to start scan: ${t.message}")
+            BleLogStore.log(BleLogLevel.ERROR, "SCAN", "Start scan error: ${t.message}")
         }
     }
 
@@ -136,12 +149,18 @@ class AndroidBleScanner(
         } catch (_: SecurityException) {
         } catch (_: Throwable) {
         } finally {
-            _scanState.update { if (it is ScanState.Scanning) ScanState.Idle else it }
+            _scanState.update {
+                if (it is ScanState.Scanning) {
+                    BleLogStore.log(BleLogLevel.INFO, "SCAN", "Stopped BLE sweep")
+                    ScanState.Idle
+                } else it
+            }
         }
     }
 
     /** Immediately updates scan state if the system Bluetooth radio is turned off mid-scan. */
     fun onBluetoothDisabled() {
         _scanState.value = ScanState.Error("Bluetooth was turned off.")
+        BleLogStore.log(BleLogLevel.WARN, "SCAN", "Bluetooth turned off during scan")
     }
 }

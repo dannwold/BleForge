@@ -1,7 +1,7 @@
 /*
  * ==============================================================================
  * FILE: MainActivity.kt
- * CURRENT VERSION: v1.0.25
+ * CURRENT VERSION: v1.0.26
  * CHANGELOG:
  *   - v1.0.1: Initial 1-tab Scanner UI.
  *   - v1.0.3: Expanded to 3-tab Scaffold (Scanner, Dashboard, Inspector) + BleForegroundService.
@@ -23,6 +23,9 @@
  *              rememberCoroutineScope { ... } (which broke composition scope launch),
  *              added ScanState.Error surfacing to GlobalErrorBus, and added direct
  *              App Settings fallback if Nearby Devices permission is permanently denied.
+ *   - v1.0.26: Immediately navigate to GATT/Connection tab (tab 2) when tapping a
+ *              device, run connect() on app.appScope so it isn't cancelled on tab switch,
+ *              and show CONNECT / NON-CONNECTABLE badges in ScannerTab.
  * ==============================================================================
  */
 
@@ -208,7 +211,8 @@ class MainActivity : ComponentActivity() {
                         ErrorBanner(error = appError, onDismiss = { GlobalErrorBus.clear() })
                         saveableStateHolder.SaveableStateProvider(key = selectedTab) {
                             when (selectedTab) {
-                                0 -> ScannerTab(scanner, connectionManager) { selectedTab = 1 }
+                                // Navigate straight to GATT/Log connection tab (2) immediately on tap.
+                                0 -> ScannerTab(scanner, connectionManager, app.appScope) { selectedTab = 2 }
                                 1 -> DashboardScreen(connectionManager, macroEngine, db.macroDao(), db.profileDao(), streamScope = app.appScope)
                                 2 -> GattInspectorScreen(connectionManager, db.knownUuidDao(), streamScope = app.appScope)
                                 else -> ServerScreen(serverManager)
@@ -224,11 +228,11 @@ class MainActivity : ComponentActivity() {
     private fun ScannerTab(
         scanner: AndroidBleScanner,
         connectionManager: NordicBleConnectionManager,
+        appScope: CoroutineScope,
         onConnectedNav: () -> Unit
     ) {
         val devices by scanner.discoveredDevices.collectAsStateWithLifecycle()
         val scanState by scanner.scanState.collectAsStateWithLifecycle()
-        // Never pass SupervisorJob() to rememberCoroutineScope — Compose manages the scope's Job.
         val scope = rememberCoroutineScope()
 
         fun checkBtPermissions(): Boolean =
@@ -261,6 +265,16 @@ class MainActivity : ComponentActivity() {
                     "Nearby Devices Needed",
                     "Grant Nearby Devices permission so BleForge can sweep for BLE targets."
                 )
+            }
+        }
+
+        fun initiateConnect(device: BleDevice) {
+            // Switch to GATT/LOG tab immediately so the user sees CONNECTING... and live logs right away.
+            onConnectedNav()
+            appScope.launch(GlobalErrorBus.coroutineHandler) {
+                scanner.stopScan()
+                startForegroundService(Intent(this@MainActivity, BleForegroundService::class.java))
+                connectionManager.connect(device.address, autoConnect = false)
             }
         }
 
@@ -353,14 +367,7 @@ class MainActivity : ComponentActivity() {
                         color = BleForgeColors.Surface,
                         border = BorderStroke(1.dp, BleForgeColors.Border),
                         shape = MaterialTheme.shapes.small,
-                        modifier = Modifier.fillMaxWidth().clickable {
-                            scope.launch(GlobalErrorBus.coroutineHandler) {
-                                scanner.stopScan()
-                                startForegroundService(Intent(this@MainActivity, BleForegroundService::class.java))
-                                connectionManager.connect(device.address, autoConnect = false)
-                                onConnectedNav()
-                            }
-                        }
+                        modifier = Modifier.fillMaxWidth().clickable { initiateConnect(device) }
                     ) {
                         Row(
                             modifier = Modifier.padding(12.dp),
@@ -375,8 +382,13 @@ class MainActivity : ComponentActivity() {
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 val vendor = AdvertisingParser.vendorName(device.manufacturerId)
+                                val subtitle = buildString {
+                                    append(device.address)
+                                    if (vendor != null) append(" • $vendor")
+                                    if (!device.isConnectable) append(" • NON-CONNECTABLE")
+                                }
                                 Text(
-                                    text = if (vendor != null) "${device.address} • $vendor" else device.address,
+                                    text = subtitle,
                                     style = MaterialTheme.typography.labelMedium,
                                     color = BleForgeColors.TextSecondary,
                                     maxLines = 1,
@@ -392,6 +404,9 @@ class MainActivity : ComponentActivity() {
                                     softWrap = false
                                 )
                                 SignalBars(rssi = device.rssi)
+                                OutlinedButton(onClick = { initiateConnect(device) }) {
+                                    Text("CONNECT", maxLines = 1, softWrap = false)
+                                }
                             }
                         }
                     }

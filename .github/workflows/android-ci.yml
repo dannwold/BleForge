@@ -1,6 +1,6 @@
 # ==============================================================================
 # FILE: .github/workflows/android-ci.yml
-# CURRENT VERSION: v1.0.17
+# CURRENT VERSION: v1.0.26
 # CHANGELOG:
 #   - v1.0.1: Initial Android CI with actions/checkout@v4, JDK 17, upload-artifact@v4.
 #   - v1.0.2: Switched to setup-gradle@v6 with gradle-version so no local gradlew is needed.
@@ -10,12 +10,15 @@
 #   - v1.0.9: Added thorough inline documentation (no functional code removed).
 #   - v1.0.16: Upgraded actions/checkout@v4 -> @v6 and actions/cache@v4 -> @v5 for Node 24 (zero Node 20 deprecation warnings).
 #   - v1.0.17: Upgraded android-actions/setup-android@v3 -> @v4, actions/upload-artifact@v4 -> @v6, and softprops/action-gh-release@v2 -> @v3 for full Node 24 runtime compliance.
+#   - v1.0.26: Exported APP_VERSION_NUMBER=$((GITHUB_RUN_NUMBER + 9)) so APK versionCode,
+#              versionName, and GitHub Release tag (v1.0.27+) stay strictly synchronized.
 # HOW IT WORKS:
 #   1. Triggers on pushes/PRs to main/master or manual workflow_dispatch runs.
 #   2. Cancels stale in-flight runs for the same branch to save runner minutes.
-#   3. Restores cached API 37 SDK + licenses; runs sdkmanager only on cache miss.
-#   4. Runs unit tests (testDebugUnitTest) and builds app-debug.apk via Gradle 9.6.0.
-#   5. Uploads test reports + APK artifacts, and publishes a tagged GitHub Release on main.
+#   3. Computes synchronized APP_VERSION_NUMBER for Gradle + GitHub Release.
+#   4. Restores cached API 37 SDK + licenses; runs sdkmanager only on cache miss.
+#   5. Runs unit tests (testDebugUnitTest) and builds app-debug.apk via Gradle 9.6.0.
+#   6. Uploads test reports + APK artifacts, and publishes a tagged GitHub Release.
 # ==============================================================================
 
 name: Android CI
@@ -42,6 +45,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
+
+      - name: Compute App Version Number
+        run: echo "APP_VERSION_NUMBER=$((GITHUB_RUN_NUMBER + 9))" >> "$GITHUB_ENV"
 
       - name: Set up JDK 17 (Temurin)
         uses: actions/setup-java@v5
@@ -101,6 +107,6 @@ jobs:
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: v1.0.${{ github.run_number }}
-          name: BleForge v1.0.${{ github.run_number }}
+          tag_name: v1.0.${{ env.APP_VERSION_NUMBER }}
+          name: BleForge v1.0.${{ env.APP_VERSION_NUMBER }}
           files: app/build/outputs/apk/debug/app-debug.apk
