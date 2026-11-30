@@ -1,9 +1,29 @@
+/*
+ * ==============================================================================
+ * FILE: BleConnectionManager.kt
+ * CURRENT VERSION: v1.0.25
+ * CHANGELOG:
+ *   - v1.0.2: Initial BleConnectionManager interface.
+ *   - v1.0.12: Added bondState, bond(), and unbond() for manual BLE bonding control.
+ *   - v1.0.23: Renamed disconnect() -> disconnectAndClose() to avoid colliding with
+ *              Nordic BleManager.disconnect(): DisconnectRequest.
+ *   - v1.0.25: Restored versioned changelog header & KDoc alongside v1.0.23 fix.
+ * HOW IT WORKS:
+ *   Defines the coroutine-first BLE central contract implemented by
+ *   NordicBleConnectionManager and faked in unit tests.
+ * ==============================================================================
+ */
 package com.bleforge.feature.bluetooth
 
 import com.bleforge.core.model.*
-import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
 import java.util.UUID
 
+/**
+ * Contract for BLE GATT central connections, bonding, characteristic I/O,
+ * notifications, and periodic keepalive heartbeats.
+ */
 interface BleConnectionManager {
     val connectionState: StateFlow<ConnectionState>
     val bondState: StateFlow<BondState>

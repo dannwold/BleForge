@@ -1,7 +1,7 @@
 /*
  * ==============================================================================
  * FILE: MainActivity.kt
- * CURRENT VERSION: v1.0.22
+ * CURRENT VERSION: v1.0.25
  * CHANGELOG:
  *   - v1.0.1: Initial 1-tab Scanner UI.
  *   - v1.0.3: Expanded to 3-tab Scaffold (Scanner, Dashboard, Inspector) + BleForegroundService.
@@ -19,6 +19,10 @@
  *              banner with live ON_RESUME re-check.
  *   - v1.0.22: Re-checked BLUETOOTH_SCAN/CONNECT on ON_RESUME and requested
  *              POST_NOTIFICATIONS on Android 13+ so foreground service controls stay visible.
+ *   - v1.0.25: Fixed SWEEP button no-op by removing invalid SupervisorJob() from
+ *              rememberCoroutineScope { ... } (which broke composition scope launch),
+ *              added ScanState.Error surfacing to GlobalErrorBus, and added direct
+ *              App Settings fallback if Nearby Devices permission is permanently denied.
  * ==============================================================================
  */
 
@@ -224,18 +228,21 @@ class MainActivity : ComponentActivity() {
     ) {
         val devices by scanner.discoveredDevices.collectAsStateWithLifecycle()
         val scanState by scanner.scanState.collectAsStateWithLifecycle()
-        val scope = rememberCoroutineScope { SupervisorJob() + GlobalErrorBus.coroutineHandler }
+        // Never pass SupervisorJob() to rememberCoroutineScope — Compose manages the scope's Job.
+        val scope = rememberCoroutineScope()
 
         fun checkBtPermissions(): Boolean =
             checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED &&
                 checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
 
         var hasPermissions by remember { mutableStateOf(checkBtPermissions()) }
+        var permissionDeniedOnce by rememberSaveable { mutableStateOf(false) }
         val lifecycleOwner = LocalLifecycleOwner.current
         DisposableEffect(lifecycleOwner) {
             val observer = LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_RESUME) {
                     hasPermissions = checkBtPermissions()
+                    if (hasPermissions) permissionDeniedOnce = false
                 }
             }
             lifecycleOwner.lifecycle.addObserver(observer)
@@ -245,7 +252,16 @@ class MainActivity : ComponentActivity() {
         val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
             hasPermissions = results[Manifest.permission.BLUETOOTH_SCAN] == true &&
                 results[Manifest.permission.BLUETOOTH_CONNECT] == true
-            if (!hasPermissions) GlobalErrorBus.report("Permissions Needed", "Grant Nearby Devices permissions so BleForge can scan.")
+            if (hasPermissions) {
+                permissionDeniedOnce = false
+                scope.launch(GlobalErrorBus.coroutineHandler) { scanner.startScan() }
+            } else {
+                permissionDeniedOnce = true
+                GlobalErrorBus.report(
+                    "Nearby Devices Needed",
+                    "Grant Nearby Devices permission so BleForge can sweep for BLE targets."
+                )
+            }
         }
 
         Column(modifier = Modifier.fillMaxSize()) {
@@ -278,16 +294,29 @@ class MainActivity : ComponentActivity() {
                 }
                 Button(onClick = {
                     if (!hasPermissions) {
-                        val reqs = buildList {
-                            add(Manifest.permission.BLUETOOTH_SCAN)
-                            add(Manifest.permission.BLUETOOTH_CONNECT)
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                add(Manifest.permission.POST_NOTIFICATIONS)
-                            }
-                        }.toTypedArray()
-                        permissionLauncher.launch(reqs)
+                        val shouldShowRationale =
+                            shouldShowRequestPermissionRationale(Manifest.permission.BLUETOOTH_SCAN) ||
+                                shouldShowRequestPermissionRationale(Manifest.permission.BLUETOOTH_CONNECT)
+                        if (permissionDeniedOnce && !shouldShowRationale) {
+                            startActivity(
+                                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                    data = Uri.parse("package:$packageName")
+                                }
+                            )
+                        } else {
+                            val reqs = buildList {
+                                add(Manifest.permission.BLUETOOTH_SCAN)
+                                add(Manifest.permission.BLUETOOTH_CONNECT)
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    add(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                            }.toTypedArray()
+                            permissionLauncher.launch(reqs)
+                        }
                     } else {
-                        scope.launch { if (scanState is ScanState.Scanning) scanner.stopScan() else scanner.startScan() }
+                        scope.launch(GlobalErrorBus.coroutineHandler) {
+                            if (scanState is ScanState.Scanning) scanner.stopScan() else scanner.startScan()
+                        }
                     }
                 }) {
                     Text(
@@ -325,7 +354,7 @@ class MainActivity : ComponentActivity() {
                         border = BorderStroke(1.dp, BleForgeColors.Border),
                         shape = MaterialTheme.shapes.small,
                         modifier = Modifier.fillMaxWidth().clickable {
-                            scope.launch {
+                            scope.launch(GlobalErrorBus.coroutineHandler) {
                                 scanner.stopScan()
                                 startForegroundService(Intent(this@MainActivity, BleForegroundService::class.java))
                                 connectionManager.connect(device.address, autoConnect = false)
