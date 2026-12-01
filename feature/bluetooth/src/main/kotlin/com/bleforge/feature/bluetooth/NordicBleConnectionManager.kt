@@ -1,7 +1,7 @@
 /*
  * ==============================================================================
  * FILE: NordicBleConnectionManager.kt
- * CURRENT VERSION: v1.0.26
+ * CURRENT VERSION: v1.0.27
  * CHANGELOG:
  *   - v1.0.1: Initial BleManager wrapper with MTU 247 handshake, priority HIGH, & heartbeat.
  *   - v1.0.4: Fixed CancellationException swallowing in connect() and switched lookup maps
@@ -15,6 +15,8 @@
  *              BleLogStore (VERBOSE/DEBUG/INFO/WARN/ERROR), added connectJob
  *              cancellation so switching devices or tapping CANCEL aborts cleanly,
  *              and surfaced exact disconnect/refusal reasons in ConnectionState.
+ *   - v1.0.27: Bound config.payload to a local val in startHeartbeat() to fix
+ *              Kotlin 2 cross-module smart cast error.
  * ==============================================================================
  */
 package com.bleforge.feature.bluetooth
@@ -288,8 +290,9 @@ class NordicBleConnectionManager(
         heartbeatJob = scope.launch {
             while (isActive) {
                 delay(config.intervalMs)
-                if (config.payload == null) readCharacteristic(config.serviceUuid, config.charUuid)
-                else writeCharacteristic(config.serviceUuid, config.charUuid, config.payload, withResponse = false)
+                val payload = config.payload
+                if (payload == null) readCharacteristic(config.serviceUuid, config.charUuid)
+                else writeCharacteristic(config.serviceUuid, config.charUuid, payload, withResponse = false)
             }
         }
     }
