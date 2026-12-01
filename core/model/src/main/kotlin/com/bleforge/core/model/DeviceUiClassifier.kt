@@ -1,11 +1,12 @@
 /*
  * ==============================================================================
  * FILE: DeviceUiClassifier.kt
- * CURRENT VERSION: v1.0.12
+ * CURRENT VERSION: v1.0.29
  * CHANGELOG:
  *   - v1.0.12: Created DeviceUiClassifier to automatically select HUD modules
  *              (Smart Light, Telemetry Gauges, Battery, or Generic GATT) from
  *              discovered GATT service UUIDs and saved Room profile categories.
+ *   - v1.0.29: Added IPIXEL_MATRIX detection when service 0xFA00 is present.
  *
  * HOW THIS CLASS WORKS:
  *   - Inspects the 16-bit short UUIDs of discovered services and optional Room profile
@@ -16,6 +17,7 @@
 package com.bleforge.core.model
 
 enum class DeviceUiKind {
+    IPIXEL_MATRIX,
     SMART_LIGHT,
     TELEMETRY_HUD,
     BATTERY_CARD,
@@ -27,6 +29,9 @@ object DeviceUiClassifier {
         val kinds = mutableSetOf<DeviceUiKind>()
         val shortIds = services.map { it.uuid.toString().lowercase().substring(4, 8) }.toSet()
 
+        if ("fa00" in shortIds) {
+            kinds += DeviceUiKind.IPIXEL_MATRIX
+        }
         if (savedCategory == "SMART_LIGHT" || "1815" in shortIds) {
             kinds += DeviceUiKind.SMART_LIGHT
         }

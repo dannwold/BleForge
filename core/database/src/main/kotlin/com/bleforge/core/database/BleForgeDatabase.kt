@@ -1,7 +1,7 @@
 /*
  * ==============================================================================
  * FILE: BleForgeDatabase.kt
- * CURRENT VERSION: v1.0.22
+ * CURRENT VERSION: v1.0.29
  * CHANGELOG:
  *   - v1.0.1: Initial Room v1 database with DeviceProfileEntity & TelemetryLogEntity.
  *   - v1.0.6: Upgraded to Room v2; added KnownUuidEntity + UuidRegistrySeed onCreate callback.
@@ -12,13 +12,15 @@
  *              on future schema updates.
  *   - v1.0.22: Added observeAllLogs() to DeviceProfileDao so CSV export works even
  *              when no device is currently connected.
+ *   - v1.0.29: Seeded UuidRegistrySeed.defaultEntries() in onOpen (INSERT IGNORE)
+ *              so existing installs receive newly added iPIXEL UUIDs automatically.
  *
  * HOW THIS DATABASE WORKS:
  *   - Uses Room (SQLite) + KSP code generation.
  *   - Tables:
  *       1. device_profiles: Saved hardware fingerprints, UI categories, & heartbeat intervals.
  *       2. telemetry_logs: Timestamped decoded values + raw hex packets.
- *       3. known_uuids: Pre-seeded Bluetooth SIG + Nordic UART + user-discovered UUIDs.
+ *       3. known_uuids: Pre-seeded Bluetooth SIG + Nordic UART + iPIXEL + user-discovered UUIDs.
  *       4. ble_macros: Saved JSON-encoded conditional WHEN/IF/ELSE macro scripts.
  * ==============================================================================
  */
@@ -122,8 +124,8 @@ abstract class BleForgeDatabase : RoomDatabase() {
                 "bleforge.db"
             )
                 .addCallback(object : Callback() {
-                    override fun onCreate(db: SupportSQLiteDatabase) {
-                        super.onCreate(db)
+                    override fun onOpen(db: SupportSQLiteDatabase) {
+                        super.onOpen(db)
                         CoroutineScope(Dispatchers.IO).launch {
                             INSTANCE?.knownUuidDao()?.insertAll(UuidRegistrySeed.defaultEntries())
                         }

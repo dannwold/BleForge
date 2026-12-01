@@ -1,28 +1,30 @@
 /*
  * ==============================================================================
  * FILE: core/database/src/main/kotlin/com/bleforge/core/database/UuidRegistrySeed.kt
- * CURRENT VERSION: v1.0.18
+ * CURRENT VERSION: v1.0.29
  * CHANGELOG:
  *   - v1.0.5: Initial offline Bluetooth SIG + Nordic UART Service UUID seed table.
  *   - v1.0.18: Added full file header and KDoc comments (no functional changes).
+ *   - v1.0.29: Added iPIXEL BLE GATT Service (0xFA00) and Write/Notify
+ *              characteristics (0xFA02, 0xFA03).
  * HOW IT WORKS:
  *   Provides defaultEntries() to pre-populate Room's `known_uuids` table on first
- *   launch so GATT inspection works offline before UuidRegistrySync fetches the
- *   full Bluetooth Numbers Database from GitHub.
+ *   launch and onOpen (INSERT IGNORE) so GATT inspection recognizes standard SIG,
+ *   Nordic UART, and iPIXEL UUIDs offline.
  * ==============================================================================
  */
 package com.bleforge.core.database
 
 /**
  * Offline seed catalog of common Bluetooth SIG adopted services, characteristics,
- * and well-known vendor UUIDs (such as Nordic UART Service).
+ * and well-known vendor UUIDs (Nordic UART Service & iPIXEL LED Matrix).
  */
 object UuidRegistrySeed {
     /** Expands a 16-bit Bluetooth SIG short UUID (e.g. `180F`) into its 128-bit base UUID. */
     private fun sigUuid(hex16: String): String =
         "0000${hex16.lowercase()}-0000-1000-8000-00805f9b34fb"
 
-    /** Returns the initial list of [KnownUuidEntity] records inserted on database creation. */
+    /** Returns the initial list of [KnownUuidEntity] records inserted on database creation/open. */
     fun defaultEntries(): List<KnownUuidEntity> = listOf(
         // Bluetooth SIG Adopted Services
         KnownUuidEntity(sigUuid("1800"), "1800", "SERVICE", "Generic Access", "SIG_ADOPTED", "NONE", "Core GAP device name & appearance", false),
@@ -51,6 +53,11 @@ object UuidRegistrySeed {
         // Well-Known Vendor UUIDs (Nordic UART Service)
         KnownUuidEntity("6e400001-b5a3-f393-e0a9-e50e24dcca9e", null, "SERVICE", "Nordic UART Service (NUS)", "VENDOR_KNOWN", "NONE", "Serial-over-BLE bridge used by trackers & IoT", false),
         KnownUuidEntity("6e400002-b5a3-f393-e0a9-e50e24dcca9e", null, "CHARACTERISTIC", "NUS RX (Write to Device)", "VENDOR_KNOWN", "UTF8_OR_HEX", "Central writes serial commands here", false),
-        KnownUuidEntity("6e400003-b5a3-f393-e0a9-e50e24dcca9e", null, "CHARACTERISTIC", "NUS TX (Notify from Device)", "VENDOR_KNOWN", "UTF8_OR_HEX", "Peripheral streams serial telemetry here", false)
+        KnownUuidEntity("6e400003-b5a3-f393-e0a9-e50e24dcca9e", null, "CHARACTERISTIC", "NUS TX (Notify from Device)", "VENDOR_KNOWN", "UTF8_OR_HEX", "Peripheral streams serial telemetry here", false),
+
+        // iPIXEL LED Matrix Protocol (LED_BLE_*)
+        KnownUuidEntity(sigUuid("FA00"), "FA00", "SERVICE", "iPIXEL LED Matrix Service", "VENDOR_KNOWN", "NONE", "Custom BLE GATT control & media service (LED_BLE_*)", false),
+        KnownUuidEntity(sigUuid("FA02"), "FA02", "CHARACTERISTIC", "iPIXEL Command Write", "VENDOR_KNOWN", "IPIXEL_LE", "Write [LEN_L LEN_H CMD_L CMD_H DATA...] packets", false),
+        KnownUuidEntity(sigUuid("FA03"), "FA03", "CHARACTERISTIC", "iPIXEL Response Notify", "VENDOR_KNOWN", "IPIXEL_NOTIFY", "Device info, resolution type (0x80-0x93), & ACKs", false)
     )
 }

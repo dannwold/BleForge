@@ -1,7 +1,7 @@
 /*
  * ==============================================================================
  * FILE: AndroidBleScanner.kt
- * CURRENT VERSION: v1.0.26
+ * CURRENT VERSION: v1.0.29
  * CHANGELOG:
  *   - v1.0.1: Initial BluetoothLeScanner wrapper with ScanRateLimiter & SecurityException guards.
  *   - v1.0.9: Appended detailed KDoc & inline comments explaining Android 12-17 scan throttling.
@@ -9,6 +9,7 @@
  *              unbounded memory growth during dense BLE scans, and added
  *              onBluetoothDisabled() helper for BluetoothAdapter state changes.
  *   - v1.0.26: Emits scan lifecycle events (start, stop, throttled, errors) to BleLogStore.
+ *   - v1.0.29: Treated ScanResult.RSSI_NOT_AVAILABLE (127) as lowest sort priority.
  *
  * HOW THIS SCANNER WORKS:
  *   - Checks BluetoothAdapter state & runtime permissions before calling startScan().
@@ -75,12 +76,12 @@ class AndroidBleScanner(
                 deviceMap[model.address] = model
                 // Cap in-memory scan cache so dense environments don't bloat memory or UI sorting.
                 if (deviceMap.size > maxCachedDevices) {
-                    val weakest = deviceMap.values.minByOrNull { it.rssi }
+                    val weakest = deviceMap.values.minByOrNull { if (it.rssi == 127) Int.MIN_VALUE else it.rssi }
                     if (weakest != null && weakest.address != model.address) {
                         deviceMap.remove(weakest.address)
                     }
                 }
-                _discoveredDevices.value = deviceMap.values.sortedByDescending { it.rssi }
+                _discoveredDevices.value = deviceMap.values.sortedByDescending { if (it.rssi == 127) Int.MIN_VALUE else it.rssi }
                 if (isNew) {
                     BleLogStore.log(BleLogLevel.VERBOSE, "SCAN", "Found $name (${device.address}) RSSI=${result.rssi} connectable=${result.isConnectable}")
                 }

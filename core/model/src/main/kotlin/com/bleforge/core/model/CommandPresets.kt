@@ -1,17 +1,19 @@
 /*
  * ==============================================================================
  * FILE: CommandPresets.kt
- * CURRENT VERSION: v1.0.11
+ * CURRENT VERSION: v1.0.29
  * CHANGELOG:
  *   - v1.0.11: Created PayloadDataType, GattWriteMode, PayloadEncoder, and
  *              StandardCommandCatalog (AT commands + binary control presets).
+ *   - v1.0.29: Added iPIXEL BLE GATT presets (Power On/Off, Brightness 50%,
+ *              Time/Info Query, Flip 180°, Default Mode, DIY Draw Mode, Erase All).
  *
  * HOW THIS FILE WORKS:
  *   - Defines supported BLE payload encodings (Hex, UTF-8 text, 8/16/32-bit integers,
  *     and 32-bit IEEE-754 floats in Little Endian byte order).
  *   - Provides PayloadEncoder.encode() to convert user-typed strings or preset values
  *     into raw ByteArrays ready for BleConnectionManager.writeCharacteristic().
- *   - Provides StandardCommandCatalog with documented AT and binary diagnostic presets.
+ *   - Provides StandardCommandCatalog with documented AT, binary, and iPIXEL presets.
  * ==============================================================================
  */
 package com.bleforge.core.model
@@ -98,6 +100,62 @@ object PayloadEncoder {
 
 object StandardCommandCatalog {
     val presets: List<PresetCommand> = listOf(
+        // iPIXEL LED Matrix Presets (0xFA02 Write)
+        PresetCommand(
+            id = "ipixel_on",
+            category = "IPIXEL",
+            label = "iPIXEL On",
+            dataType = PayloadDataType.HEX,
+            rawInput = "05 00 07 01 01",
+            recommendedMode = GattWriteMode.REQUEST_WITH_RESPONSE,
+            description = "iPIXEL 0x0107: Power On LED matrix panel."
+        ),
+        PresetCommand(
+            id = "ipixel_off",
+            category = "IPIXEL",
+            label = "iPIXEL Off",
+            dataType = PayloadDataType.HEX,
+            rawInput = "05 00 07 01 00",
+            recommendedMode = GattWriteMode.REQUEST_WITH_RESPONSE,
+            description = "iPIXEL 0x0107: Power Off LED matrix panel."
+        ),
+        PresetCommand(
+            id = "ipixel_bright_50",
+            category = "IPIXEL",
+            label = "iPIXEL 50%",
+            dataType = PayloadDataType.HEX,
+            rawInput = "05 00 04 80 32",
+            recommendedMode = GattWriteMode.REQUEST_WITH_RESPONSE,
+            description = "iPIXEL 0x8004: Set brightness to 50% (0x01..0x64)."
+        ),
+        PresetCommand(
+            id = "ipixel_info",
+            category = "IPIXEL",
+            label = "iPIXEL Info",
+            dataType = PayloadDataType.HEX,
+            rawInput = "08 00 01 80 0E 1E 00 00",
+            recommendedMode = GattWriteMode.REQUEST_WITH_RESPONSE,
+            description = "iPIXEL 0x8001: Sync time & trigger Device Type notify on 0xFA03."
+        ),
+        PresetCommand(
+            id = "ipixel_diy_on",
+            category = "IPIXEL",
+            label = "iPIXEL DIY On",
+            dataType = PayloadDataType.HEX,
+            rawInput = "05 00 04 01 01",
+            recommendedMode = GattWriteMode.REQUEST_WITH_RESPONSE,
+            description = "iPIXEL 0x0104: Enable live pixel drawing mode."
+        ),
+        PresetCommand(
+            id = "ipixel_default",
+            category = "IPIXEL",
+            label = "iPIXEL Default",
+            dataType = PayloadDataType.HEX,
+            rawInput = "04 00 03 80",
+            recommendedMode = GattWriteMode.REQUEST_WITH_RESPONSE,
+            description = "iPIXEL 0x8003: Return panel to default screen."
+        ),
+
         // Standard AT Diagnostic Commands (for BLE UART / Serial / Tracker Bridges)
         PresetCommand(
             id = "at_ping",

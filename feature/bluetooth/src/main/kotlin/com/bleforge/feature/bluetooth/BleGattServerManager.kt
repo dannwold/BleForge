@@ -1,7 +1,7 @@
 /*
  * ==============================================================================
  * FILE: BleGattServerManager.kt
- * CURRENT VERSION: v1.0.28
+ * CURRENT VERSION: v1.0.29
  * CHANGELOG:
  *   - v1.0.14: Created BleGattServerManager using BluetoothGattServer and
  *              BluetoothLeAdvertiser to host virtual BLE peripherals (Battery,
@@ -14,6 +14,7 @@
  *   - v1.0.28: Added startCustomServer() so users can configure arbitrary custom
  *              Service UUID, Characteristic UUID, and READ/WRITE/NOTIFY flags
  *              like nRF Connect Server Setup, plus BleLogStore event logging.
+ *   - v1.0.29: Added IPIXEL_LED (0xFA00 / 0xFA02) VirtualPeripheralPreset.
  *
  * HOW THIS MANAGER WORKS:
  *   - Opens a local BluetoothGattServer and registers a preset or custom service +
@@ -64,6 +65,12 @@ enum class VirtualPeripheralPreset(
         serviceUuid = UUID.fromString("6e400001-b5a3-f393-e0a9-e50e24dcca9e"),
         charUuid = UUID.fromString("6e400003-b5a3-f393-e0a9-e50e24dcca9e"),
         defaultPayload = "OK\r\n".toByteArray(Charsets.UTF_8)
+    ),
+    IPIXEL_LED(
+        label = "iPIXEL Matrix (FA00)",
+        serviceUuid = UUID.fromString("0000fa00-0000-1000-8000-00805f9b34fb"),
+        charUuid = UUID.fromString("0000fa02-0000-1000-8000-00805f9b34fb"),
+        defaultPayload = byteArrayOf(0x05, 0x00, 0x07, 0x01, 0x01)
     )
 }
 

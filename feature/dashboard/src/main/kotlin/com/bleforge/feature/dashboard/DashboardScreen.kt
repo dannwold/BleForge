@@ -1,7 +1,7 @@
 /*
  * ==============================================================================
  * FILE: DashboardScreen.kt
- * CURRENT VERSION: v1.0.20
+ * CURRENT VERSION: v1.0.29
  * CHANGELOG:
  *   - v1.0.3: Initial Telemetry & Smart Device Dashboard.
  *   - v1.0.4: Upgraded to custom Canvas TacticalArcGauge, LiveSparkline, & HueControlStrip.
@@ -14,6 +14,9 @@
  *              with FlowRow / BoxWithConstraints so labels never clip.
  *   - v1.0.20: Switched to collectAsStateWithLifecycle(), added streamScope so
  *              BIND STREAM survives tab switches, and added macro empty state.
+ *   - v1.0.29: Added iPIXEL LED MATRIX (0xFA00) control deck (Power, Brightness
+ *              1-100%, Flip 180°, DIY Draw, Default Mode, Slot 1-9, and 0x8001
+ *              Time/Info sync) when service 0xFA00 is discovered.
  * ==============================================================================
  */
 package com.bleforge.feature.dashboard
@@ -39,10 +42,12 @@ import com.bleforge.feature.bluetooth.BleConnectionManager
 import com.bleforge.feature.bluetooth.BleMacroEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import java.util.Calendar
 import java.util.UUID
+import kotlin.math.roundToInt
 
 /**
- * Adaptive telemetry HUD, smart-device control deck, and conditional macro runner.
+ * Adaptive telemetry HUD, iPIXEL matrix controller, smart-device deck, and conditional macro runner.
  */
 @Composable
 fun DashboardScreen(
@@ -77,6 +82,27 @@ fun DashboardScreen(
     var lightOn by rememberSaveable { mutableStateOf(false) }
     var hue by rememberSaveable { mutableFloatStateOf(0.55f) }
     var exportStatus by rememberSaveable { mutableStateOf<String?>(null) }
+
+    // iPIXEL LED Matrix state
+    var ipixelPower by rememberSaveable { mutableStateOf(true) }
+    var ipixelBrightness by rememberSaveable { mutableFloatStateOf(50f) }
+    var ipixelFlipped by rememberSaveable { mutableStateOf(false) }
+    var ipixelDiy by rememberSaveable { mutableStateOf(false) }
+    var ipixelSlot by rememberSaveable { mutableIntStateOf(1) }
+    var ipixelStatus by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val ipixelSvcUuid = remember { UUID.fromString("0000fa00-0000-1000-8000-00805f9b34fb") }
+    val ipixelWriteUuid = remember { UUID.fromString("0000fa02-0000-1000-8000-00805f9b34fb") }
+
+    fun sendIpixel(bytes: ByteArray, label: String) {
+        scope.launch {
+            val res = connectionManager.writeCharacteristic(ipixelSvcUuid, ipixelWriteUuid, bytes, withResponse = true)
+            ipixelStatus = res.fold(
+                onSuccess = { "$label -> ${bytes.joinToString(" ") { "%02X".format(it) }}" },
+                onFailure = { e -> "$label ERR: ${e.message}" }
+            )
+        }
+    }
 
     Column(
         modifier = modifier
@@ -139,7 +165,6 @@ fun DashboardScreen(
                     }
                 }
 
-                // FlowRow wraps action buttons cleanly on narrow/split-screen windows without clipping.
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -160,7 +185,6 @@ fun DashboardScreen(
                     }) { Text("EXPORT CSV", maxLines = 1, softWrap = false) }
 
                     OutlinedButton(onClick = {
-                        // Bind first notifiable characteristic to SPEED gauge + log to Room using process-wide streamScope.
                         val streamCh = services.flatMap { it.characteristics }.firstOrNull { it.isNotifiable }
                         if (streamCh != null) {
                             streamScope.launch {
@@ -197,8 +221,104 @@ fun DashboardScreen(
             }
         }
 
+        // Dedicated iPIXEL LED Matrix Deck when service 0xFA00 is discovered
+        if (DeviceUiKind.IPIXEL_MATRIX in uiKinds) {
+            Surface(
+                color = BleForgeColors.Surface,
+                border = BorderStroke(1.dp, BleForgeColors.Primary.copy(alpha = 0.6f)),
+                shape = MaterialTheme.shapes.small,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("iPIXEL LED MATRIX // 0xFA00", style = MaterialTheme.typography.titleMedium, color = BleForgeColors.Primary)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (ipixelPower) "PANEL POWER: ON" else "PANEL POWER: OFF",
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(checked = ipixelPower, onCheckedChange = { on ->
+                            ipixelPower = on
+                            sendIpixel(byteArrayOf(0x05, 0x00, 0x07, 0x01, if (on) 0x01 else 0x00), if (on) "Power On" else "Power Off")
+                        })
+                    }
+
+                    Text("BRIGHTNESS: ${ipixelBrightness.roundToInt()}%", style = MaterialTheme.typography.labelMedium, color = BleForgeColors.TextSecondary)
+                    Slider(
+                        value = ipixelBrightness,
+                        onValueChange = { ipixelBrightness = it },
+                        onValueChangeFinished = {
+                            val pct = ipixelBrightness.roundToInt().coerceIn(1, 100).toByte()
+                            sendIpixel(byteArrayOf(0x05, 0x00, 0x04, 0x80.toByte(), pct), "Brightness ${pct.toInt()}%")
+                        },
+                        valueRange = 1f..100f
+                    )
+
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedButton(onClick = {
+                            ipixelFlipped = !ipixelFlipped
+                            sendIpixel(byteArrayOf(0x05, 0x00, 0x06, 0x80.toByte(), if (ipixelFlipped) 0x01 else 0x00), "Flip 180°")
+                        }) { Text(if (ipixelFlipped) "UNFLIP" else "FLIP 180°", maxLines = 1, softWrap = false) }
+
+                        OutlinedButton(onClick = {
+                            ipixelDiy = !ipixelDiy
+                            sendIpixel(byteArrayOf(0x05, 0x00, 0x04, 0x01, if (ipixelDiy) 0x01 else 0x00), "DIY Mode")
+                        }) { Text(if (ipixelDiy) "DIY: ON" else "DIY: OFF", maxLines = 1, softWrap = false) }
+
+                        OutlinedButton(onClick = {
+                            sendIpixel(byteArrayOf(0x04, 0x00, 0x03, 0x80.toByte()), "Default Mode")
+                        }) { Text("DEFAULT", maxLines = 1, softWrap = false) }
+
+                        OutlinedButton(onClick = {
+                            val cal = Calendar.getInstance()
+                            sendIpixel(
+                                byteArrayOf(
+                                    0x08, 0x00, 0x01, 0x80.toByte(),
+                                    cal.get(Calendar.HOUR_OF_DAY).toByte(),
+                                    cal.get(Calendar.MINUTE).toByte(),
+                                    cal.get(Calendar.SECOND).toByte(),
+                                    0x00
+                                ),
+                                "Sync Time/Info"
+                            )
+                        }) { Text("TIME / INFO", maxLines = 1, softWrap = false) }
+                    }
+
+                    Text("BUFFER SLOT (1–9)", style = MaterialTheme.typography.labelMedium, color = BleForgeColors.TextSecondary)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        (1..9).forEach { slot ->
+                            FilterChip(
+                                selected = ipixelSlot == slot,
+                                onClick = {
+                                    ipixelSlot = slot
+                                    sendIpixel(byteArrayOf(0x05, 0x00, 0x07, 0x80.toByte(), slot.toByte()), "Slot $slot")
+                                },
+                                label = { Text("$slot", style = MaterialTheme.typography.labelMedium) }
+                            )
+                        }
+                    }
+
+                    ipixelStatus?.let {
+                        Text(it, style = MaterialTheme.typography.labelMedium, color = BleForgeColors.Secondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+
         if (DeviceUiKind.TELEMETRY_HUD in uiKinds || DeviceUiKind.GENERIC_GATT in uiKinds) {
-            // Adapt between 3-up row on wide screens and wrapping FlowRow on narrow split-screen windows.
             BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                 if (maxWidth >= 330.dp) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

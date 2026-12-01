@@ -1,7 +1,7 @@
 /*
  * ==============================================================================
  * FILE: MainActivity.kt
- * CURRENT VERSION: v1.0.28
+ * CURRENT VERSION: v1.0.29
  * CHANGELOG:
  *   - v1.0.1: Initial 1-tab Scanner UI.
  *   - v1.0.3: Expanded to 3-tab Scaffold (Scanner, Dashboard, Inspector) + BleForegroundService.
@@ -28,6 +28,8 @@
  *              and show CONNECT / NON-CONNECTABLE badges in ScannerTab.
  *   - v1.0.28: Added nRF Connect-style Scanner filter bar (Name/MAC/Vendor) and
  *              Connectable-Only filter chip.
+ *   - v1.0.29: Displayed rssi==127 as 'N/A' and stacked device card rows so
+ *              MAC addresses and device names never truncate.
  * ==============================================================================
  */
 
@@ -411,18 +413,36 @@ class MainActivity : ComponentActivity() {
                         shape = MaterialTheme.shapes.small,
                         modifier = Modifier.fillMaxWidth().clickable { initiateConnect(device) }
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier.padding(12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 Text(
                                     text = device.name,
                                     style = MaterialTheme.typography.titleMedium,
+                                    modifier = Modifier.weight(1f),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                Text(
+                                    text = if (device.rssi == 127) "N/A" else "${device.rssi} dBm",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = BleForgeColors.TextSecondary,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                                SignalBars(rssi = if (device.rssi == 127) -100 else device.rssi)
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 val vendor = AdvertisingParser.vendorName(device.manufacturerId)
                                 val subtitle = buildString {
                                     append(device.address)
@@ -433,19 +453,10 @@ class MainActivity : ComponentActivity() {
                                     text = subtitle,
                                     style = MaterialTheme.typography.labelMedium,
                                     color = BleForgeColors.TextSecondary,
-                                    maxLines = 1,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = "${device.rssi} dBm",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = BleForgeColors.TextSecondary,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                                SignalBars(rssi = device.rssi)
                                 OutlinedButton(onClick = { initiateConnect(device) }) {
                                     Text("CONNECT", maxLines = 1, softWrap = false)
                                 }
