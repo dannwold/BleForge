@@ -1,7 +1,7 @@
 /*
  * ==============================================================================
  * FILE: NordicBleConnectionManager.kt
- * CURRENT VERSION: v1.0.27
+ * CURRENT VERSION: v1.0.28
  * CHANGELOG:
  *   - v1.0.1: Initial BleManager wrapper with MTU 247 handshake, priority HIGH, & heartbeat.
  *   - v1.0.4: Fixed CancellationException swallowing in connect() and switched lookup maps
@@ -17,6 +17,8 @@
  *              and surfaced exact disconnect/refusal reasons in ConnectionState.
  *   - v1.0.27: Bound config.payload to a local val in startHeartbeat() to fix
  *              Kotlin 2 cross-module smart cast error.
+ *   - v1.0.28: Populated GattDescriptorInfo in discovery, added readDescriptor()
+ *              and requestPriority() for nRF Connect-style parameter & descriptor control.
  * ==============================================================================
  */
 package com.bleforge.feature.bluetooth
@@ -55,6 +57,7 @@ class NordicBleConnectionManager(
     override val targetAddress: StateFlow<String?> = _targetAddress.asStateFlow()
 
     private val charLookup = ConcurrentHashMap<Pair<UUID, UUID>, BluetoothGattCharacteristic>()
+    private val descLookup = ConcurrentHashMap<Triple<UUID, UUID, UUID>, BluetoothGattDescriptor>()
     private val activeSubscriptions = ConcurrentHashMap.newKeySet<Pair<UUID, UUID>>()
     private var heartbeatJob: Job? = null
     private var connectJob: Job? = null
@@ -132,9 +135,19 @@ class NordicBleConnectionManager(
         }
         val mapped = mutableListOf<GattServiceInfo>()
         charLookup.clear()
+        descLookup.clear()
         gatt.services.forEach { service ->
             val chars = service.characteristics.map { ch ->
                 charLookup[service.uuid to ch.uuid] = ch
+                val descriptors = ch.descriptors.map { desc ->
+                    descLookup[Triple(service.uuid, ch.uuid, desc.uuid)] = desc
+                    GattDescriptorInfo(
+                        uuid = desc.uuid,
+                        charUuid = ch.uuid,
+                        serviceUuid = service.uuid,
+                        name = friendlyDescriptorName(desc.uuid)
+                    )
+                }
                 val props = ch.properties
                 GattCharacteristicInfo(
                     uuid = ch.uuid,
@@ -144,13 +157,14 @@ class NordicBleConnectionManager(
                     isWritable = props and BluetoothGattCharacteristic.PROPERTY_WRITE != 0,
                     isWritableNoResponse = props and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0,
                     isNotifiable = props and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0,
-                    isIndicatable = props and BluetoothGattCharacteristic.PROPERTY_INDICATE != 0
+                    isIndicatable = props and BluetoothGattCharacteristic.PROPERTY_INDICATE != 0,
+                    descriptors = descriptors
                 )
             }
             mapped += GattServiceInfo(service.uuid, service.uuid.toString().substring(0, 8), chars)
         }
         _discoveredServices.value = mapped
-        BleLogStore.log(BleLogLevel.INFO, "GATT", "Discovered ${mapped.size} services (${charLookup.size} characteristics)")
+        BleLogStore.log(BleLogLevel.INFO, "GATT", "Discovered ${mapped.size} services (${charLookup.size} chars, ${descLookup.size} descriptors)")
         return true
     }
 
@@ -177,6 +191,7 @@ class NordicBleConnectionManager(
     override fun onServicesInvalidated() {
         stopHeartbeat()
         charLookup.clear()
+        descLookup.clear()
         _discoveredServices.value = emptyList()
         _bondState.value = BondState.NONE
     }
@@ -264,6 +279,17 @@ class NordicBleConnectionManager(
         try { refreshDeviceCache().suspend() } catch (ce: CancellationException) { throw ce } catch (_: Throwable) {}
     }
 
+    override suspend fun requestPriority(priority: Int): Result<Unit> = runSuspendCatching {
+        val label = when (priority) {
+            ConnectionPriorityRequest.CONNECTION_PRIORITY_HIGH -> "HIGH"
+            ConnectionPriorityRequest.CONNECTION_PRIORITY_LOW_POWER -> "LOW_POWER"
+            else -> "BALANCED"
+        }
+        BleLogStore.log(BleLogLevel.INFO, "GATT", "Requesting connection priority: $label")
+        requestConnectionPriority(priority).suspend()
+        Unit
+    }
+
     override suspend fun readCharacteristic(serviceUuid: UUID, charUuid: UUID): Result<ByteArray> = runSuspendCatching {
         val ch = charLookup[serviceUuid to charUuid] ?: error("Characteristic not found")
         withTimeout(10_000L) { readCharacteristic(ch).suspend().value ?: ByteArray(0) }
@@ -274,6 +300,11 @@ class NordicBleConnectionManager(
         val type = if (withResponse) BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT else BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
         withTimeout(10_000L) { writeCharacteristic(ch, data, type).split().suspend() }
         Unit
+    }
+
+    override suspend fun readDescriptor(serviceUuid: UUID, charUuid: UUID, descUuid: UUID): Result<ByteArray> = runSuspendCatching {
+        val desc = descLookup[Triple(serviceUuid, charUuid, descUuid)] ?: error("Descriptor not found")
+        withTimeout(10_000L) { readDescriptor(desc).suspend().value ?: ByteArray(0) }
     }
 
     override fun observeNotifications(serviceUuid: UUID, charUuid: UUID): Flow<ByteArray> {
@@ -300,6 +331,16 @@ class NordicBleConnectionManager(
     override fun stopHeartbeat() {
         heartbeatJob?.cancel()
         heartbeatJob = null
+    }
+
+    private fun friendlyDescriptorName(uuid: UUID): String {
+        val short = uuid.toString().substring(0, 8).lowercase()
+        return when (short) {
+            "00002901" -> "Characteristic User Description (2901)"
+            "00002902" -> "Client Characteristic Configuration (2902)"
+            "00002904" -> "Characteristic Presentation Format (2904)"
+            else -> "Descriptor $short"
+        }
     }
 
     private fun reasonName(reason: Int): String = when (reason) {

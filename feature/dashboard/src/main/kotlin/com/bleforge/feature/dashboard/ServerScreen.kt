@@ -1,7 +1,7 @@
 /*
  * ==============================================================================
  * FILE: ServerScreen.kt
- * CURRENT VERSION: v1.0.22
+ * CURRENT VERSION: v1.0.28
  * CHANGELOG:
  *   - v1.0.14: Created ServerScreen for hosting virtual BLE peripherals,
  *              pushing test notifications, and viewing central read/write logs.
@@ -16,10 +16,12 @@
  *              so prepending new log lines never reuses the top row's key.
  *   - v1.0.22: Re-checked BLUETOOTH_ADVERTISE/CONNECT on ON_RESUME so permission
  *              changes in Settings take effect immediately.
+ *   - v1.0.28: Added CUSTOM server setup mode (Service UUID, Characteristic UUID,
+ *              READ / WRITE / NOTIFY property chips) alongside the 3 presets.
  * HOW IT WORKS:
- *   Lets the user pick a VirtualPeripheralPreset, grant BLUETOOTH_ADVERTISE &
- *   BLUETOOTH_CONNECT permissions, start/stop BleGattServerManager, push test
- *   notify bytes, and inspect live central read/write logs.
+ *   Lets the user pick a VirtualPeripheralPreset or CUSTOM GATT service/char,
+ *   grant BLUETOOTH_ADVERTISE & BLUETOOTH_CONNECT permissions, start/stop
+ *   BleGattServerManager, push test notify bytes, and inspect live central logs.
  * ==============================================================================
  */
 package com.bleforge.feature.dashboard
@@ -49,9 +51,10 @@ import com.bleforge.feature.bluetooth.BleForegroundService
 import com.bleforge.feature.bluetooth.BleGattServerManager
 import com.bleforge.feature.bluetooth.ServerState
 import com.bleforge.feature.bluetooth.VirtualPeripheralPreset
+import java.util.UUID
 
 /**
- * Virtual BLE peripheral server console for advertising preset GATT profiles
+ * Virtual BLE peripheral server console for advertising preset or custom GATT profiles
  * and pushing test notifications to connected centrals.
  */
 @Composable
@@ -60,10 +63,14 @@ fun ServerScreen(serverManager: BleGattServerManager, modifier: Modifier = Modif
     val state by serverManager.serverState.collectAsStateWithLifecycle()
     val logs by serverManager.serverLogs.collectAsStateWithLifecycle()
 
-    // Persist preset selection and test counter across tab switches and resizing.
-    var selectedPresetName by rememberSaveable { mutableStateOf(VirtualPeripheralPreset.BATTERY.name) }
-    val selectedPreset = VirtualPeripheralPreset.entries.firstOrNull { it.name == selectedPresetName }
-        ?: VirtualPeripheralPreset.BATTERY
+    // Persist preset selection, custom UUID inputs, and test counter across tab switches and resizing.
+    var selectedMode by rememberSaveable { mutableStateOf(VirtualPeripheralPreset.BATTERY.name) }
+    var customSvcUuid by rememberSaveable { mutableStateOf("0000fff0-0000-1000-8000-00805f9b34fb") }
+    var customCharUuid by rememberSaveable { mutableStateOf("0000fff1-0000-1000-8000-00805f9b34fb") }
+    var customRead by rememberSaveable { mutableStateOf(true) }
+    var customWrite by rememberSaveable { mutableStateOf(true) }
+    var customNotify by rememberSaveable { mutableStateOf(true) }
+    var customError by rememberSaveable { mutableStateOf<String?>(null) }
     var testByte by rememberSaveable { mutableIntStateOf(0x42) }
 
     fun checkAdvPerms(): Boolean =
@@ -128,8 +135,8 @@ fun ServerScreen(serverManager: BleGattServerManager, modifier: Modifier = Modif
                     ) {
                         VirtualPeripheralPreset.entries.forEach { preset ->
                             FilterChip(
-                                selected = selectedPreset == preset,
-                                onClick = { selectedPresetName = preset.name },
+                                selected = selectedMode == preset.name,
+                                onClick = { selectedMode = preset.name },
                                 label = {
                                     Text(
                                         text = preset.name,
@@ -139,6 +146,40 @@ fun ServerScreen(serverManager: BleGattServerManager, modifier: Modifier = Modif
                                     )
                                 }
                             )
+                        }
+                        FilterChip(
+                            selected = selectedMode == "CUSTOM",
+                            onClick = { selectedMode = "CUSTOM" },
+                            label = { Text("CUSTOM", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false) }
+                        )
+                    }
+
+                    if (selectedMode == "CUSTOM") {
+                        OutlinedTextField(
+                            value = customSvcUuid,
+                            onValueChange = { customSvcUuid = it; customError = null },
+                            label = { Text("Custom Service UUID", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = customCharUuid,
+                            onValueChange = { customCharUuid = it; customError = null },
+                            label = { Text("Custom Characteristic UUID", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            FilterChip(selected = customRead, onClick = { customRead = !customRead }, label = { Text("READ", style = MaterialTheme.typography.labelMedium) })
+                            FilterChip(selected = customWrite, onClick = { customWrite = !customWrite }, label = { Text("WRITE", style = MaterialTheme.typography.labelMedium) })
+                            FilterChip(selected = customNotify, onClick = { customNotify = !customNotify }, label = { Text("NOTIFY+CCCD", style = MaterialTheme.typography.labelMedium) })
+                        }
+                        customError?.let {
+                            Text(it, style = MaterialTheme.typography.labelMedium, color = BleForgeColors.Error)
                         }
                     }
 
@@ -152,10 +193,28 @@ fun ServerScreen(serverManager: BleGattServerManager, modifier: Modifier = Modif
                                 permLauncher.launch(arrayOf(Manifest.permission.BLUETOOTH_ADVERTISE, Manifest.permission.BLUETOOTH_CONNECT))
                             } else if (state is ServerState.Advertising) {
                                 serverManager.stopServer()
+                            } else if (selectedMode == "CUSTOM") {
+                                val svc = runCatching { UUID.fromString(customSvcUuid.trim()) }.getOrNull()
+                                val ch = runCatching { UUID.fromString(customCharUuid.trim()) }.getOrNull()
+                                if (svc == null || ch == null) {
+                                    customError = "Invalid UUID format (use 8-4-4-4-12 hex)"
+                                } else {
+                                    context.startForegroundService(Intent(context, BleForegroundService::class.java))
+                                    serverManager.startCustomServer(
+                                        label = "Custom (${svc.toString().substring(0, 8)})",
+                                        serviceUuid = svc,
+                                        charUuid = ch,
+                                        initialPayload = byteArrayOf(testByte.toByte()),
+                                        canRead = customRead,
+                                        canWrite = customWrite,
+                                        canNotify = customNotify
+                                    )
+                                }
                             } else {
-                                // Promote to foreground service so OEM battery savers don't kill peripheral mode.
+                                val preset = VirtualPeripheralPreset.entries.firstOrNull { it.name == selectedMode }
+                                    ?: VirtualPeripheralPreset.BATTERY
                                 context.startForegroundService(Intent(context, BleForegroundService::class.java))
-                                serverManager.startServer(selectedPreset)
+                                serverManager.startServer(preset)
                             }
                         }) {
                             Text(

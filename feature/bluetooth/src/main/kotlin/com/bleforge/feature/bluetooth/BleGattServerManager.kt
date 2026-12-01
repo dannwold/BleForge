@@ -1,7 +1,7 @@
 /*
  * ==============================================================================
  * FILE: BleGattServerManager.kt
- * CURRENT VERSION: v1.0.22
+ * CURRENT VERSION: v1.0.28
  * CHANGELOG:
  *   - v1.0.14: Created BleGattServerManager using BluetoothGattServer and
  *              BluetoothLeAdvertiser to host virtual BLE peripherals (Battery,
@@ -11,10 +11,13 @@
  *   - v1.0.22: Moved setIncludeDeviceName(true) to scanResponse so 128-bit UUIDs
  *              never exceed the 31-byte legacy advertising limit, sliced read
  *              responses by offset, and closed gattServer if advertiser is null.
+ *   - v1.0.28: Added startCustomServer() so users can configure arbitrary custom
+ *              Service UUID, Characteristic UUID, and READ/WRITE/NOTIFY flags
+ *              like nRF Connect Server Setup, plus BleLogStore event logging.
  *
  * HOW THIS MANAGER WORKS:
- *   - Opens a local BluetoothGattServer and registers a preset service + CCCD
- *     descriptor (0x2902) so remote centrals can subscribe to notifications.
+ *   - Opens a local BluetoothGattServer and registers a preset or custom service +
+ *     CCCD descriptor (0x2902) so remote centrals can subscribe to notifications.
  *   - Starts BLE advertising via BluetoothLeAdvertiser with the selected service
  *     UUID so other phones/devices can discover and connect to this phone.
  *   - Tracks connected central devices and logs incoming read/write requests.
@@ -31,6 +34,7 @@ import android.bluetooth.le.BluetoothLeAdvertiser
 import android.content.Context
 import android.os.Build
 import android.os.ParcelUuid
+import com.bleforge.core.model.BleLogLevel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -85,6 +89,7 @@ class BleGattServerManager(private val context: Context) {
 
     private fun log(msg: String) {
         _serverLogs.value = (listOf(msg) + _serverLogs.value).take(40)
+        BleLogStore.log(BleLogLevel.INFO, "SERVER", msg)
     }
 
     private val advertiseCallback = object : AdvertiseCallback() {
@@ -156,8 +161,28 @@ class BleGattServerManager(private val context: Context) {
         }
     }
 
-    @SuppressLint("MissingPermission")
     fun startServer(preset: VirtualPeripheralPreset) {
+        startCustomServer(
+            label = preset.label,
+            serviceUuid = preset.serviceUuid,
+            charUuid = preset.charUuid,
+            initialPayload = preset.defaultPayload,
+            canRead = true,
+            canWrite = true,
+            canNotify = true
+        )
+    }
+
+    @SuppressLint("MissingPermission")
+    fun startCustomServer(
+        label: String,
+        serviceUuid: UUID,
+        charUuid: UUID,
+        initialPayload: ByteArray,
+        canRead: Boolean,
+        canWrite: Boolean,
+        canNotify: Boolean
+    ) {
         stopServer()
         val manager = context.getSystemService(BluetoothManager::class.java)
         val adapter = manager?.adapter
@@ -166,26 +191,40 @@ class BleGattServerManager(private val context: Context) {
             return
         }
 
+        var props = 0
+        var perms = 0
+        if (canRead) {
+            props = props or BluetoothGattCharacteristic.PROPERTY_READ
+            perms = perms or BluetoothGattCharacteristic.PERMISSION_READ
+        }
+        if (canWrite) {
+            props = props or BluetoothGattCharacteristic.PROPERTY_WRITE
+            perms = perms or BluetoothGattCharacteristic.PERMISSION_WRITE
+        }
+        if (canNotify) {
+            props = props or BluetoothGattCharacteristic.PROPERTY_NOTIFY
+        }
+        if (props == 0) {
+            props = BluetoothGattCharacteristic.PROPERTY_READ
+            perms = BluetoothGattCharacteristic.PERMISSION_READ
+        }
+
         try {
             val server = manager.openGattServer(context, serverCallback) ?: run {
                 _serverState.value = ServerState.Error("Unable to open GATT server")
                 return
             }
-            val service = BluetoothGattService(preset.serviceUuid, BluetoothGattService.SERVICE_TYPE_PRIMARY)
-            val ch = BluetoothGattCharacteristic(
-                preset.charUuid,
-                BluetoothGattCharacteristic.PROPERTY_READ or
-                    BluetoothGattCharacteristic.PROPERTY_WRITE or
-                    BluetoothGattCharacteristic.PROPERTY_NOTIFY,
-                BluetoothGattCharacteristic.PERMISSION_READ or BluetoothGattCharacteristic.PERMISSION_WRITE
-            ).apply {
-                value = preset.defaultPayload
-                addDescriptor(
-                    BluetoothGattDescriptor(
-                        cccdUuid,
-                        BluetoothGattDescriptor.PERMISSION_READ or BluetoothGattDescriptor.PERMISSION_WRITE
+            val service = BluetoothGattService(serviceUuid, BluetoothGattService.SERVICE_TYPE_PRIMARY)
+            val ch = BluetoothGattCharacteristic(charUuid, props, perms).apply {
+                value = initialPayload
+                if (canNotify) {
+                    addDescriptor(
+                        BluetoothGattDescriptor(
+                            cccdUuid,
+                            BluetoothGattDescriptor.PERMISSION_READ or BluetoothGattDescriptor.PERMISSION_WRITE
+                        )
                     )
-                )
+                }
             }
             service.addCharacteristic(ch)
             server.addService(service)
@@ -204,18 +243,17 @@ class BleGattServerManager(private val context: Context) {
                 .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
                 .setConnectable(true)
                 .build()
-            // Keep primary ADV packet within 31 bytes (128-bit UUIDs + flags); put device name in scanResponse.
             val data = AdvertiseData.Builder()
                 .setIncludeDeviceName(false)
-                .addServiceUuid(ParcelUuid(preset.serviceUuid))
+                .addServiceUuid(ParcelUuid(serviceUuid))
                 .build()
             val scanResponse = AdvertiseData.Builder()
                 .setIncludeDeviceName(true)
                 .build()
 
             adv.startAdvertising(settings, data, scanResponse, advertiseCallback)
-            _serverState.value = ServerState.Advertising(preset.label)
-            log("SERVER STARTED: ${preset.label}")
+            _serverState.value = ServerState.Advertising(label)
+            log("SERVER STARTED: $label")
         } catch (se: SecurityException) {
             _serverState.value = ServerState.Error("Missing BLUETOOTH_ADVERTISE/CONNECT permission")
         } catch (t: Throwable) {

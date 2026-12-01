@@ -1,7 +1,7 @@
 /*
  * ==============================================================================
  * FILE: MainActivity.kt
- * CURRENT VERSION: v1.0.26
+ * CURRENT VERSION: v1.0.28
  * CHANGELOG:
  *   - v1.0.1: Initial 1-tab Scanner UI.
  *   - v1.0.3: Expanded to 3-tab Scaffold (Scanner, Dashboard, Inspector) + BleForegroundService.
@@ -26,6 +26,8 @@
  *   - v1.0.26: Immediately navigate to GATT/Connection tab (tab 2) when tapping a
  *              device, run connect() on app.appScope so it isn't cancelled on tab switch,
  *              and show CONNECT / NON-CONNECTABLE badges in ScannerTab.
+ *   - v1.0.28: Added nRF Connect-style Scanner filter bar (Name/MAC/Vendor) and
+ *              Connectable-Only filter chip.
  * ==============================================================================
  */
 
@@ -235,6 +237,22 @@ class MainActivity : ComponentActivity() {
         val scanState by scanner.scanState.collectAsStateWithLifecycle()
         val scope = rememberCoroutineScope()
 
+        var filterQuery by rememberSaveable { mutableStateOf("") }
+        var connectableOnly by rememberSaveable { mutableStateOf(false) }
+
+        val filteredDevices = remember(devices, filterQuery, connectableOnly) {
+            val q = filterQuery.trim().lowercase()
+            devices.filter { d ->
+                val matchesConnectable = !connectableOnly || d.isConnectable
+                val vendor = AdvertisingParser.vendorName(d.manufacturerId)?.lowercase().orEmpty()
+                val matchesQuery = q.isEmpty() ||
+                    d.name.lowercase().contains(q) ||
+                    d.address.lowercase().contains(q) ||
+                    vendor.contains(q)
+                matchesConnectable && matchesQuery
+            }
+        }
+
         fun checkBtPermissions(): Boolean =
             checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED &&
                 checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
@@ -280,11 +298,10 @@ class MainActivity : ComponentActivity() {
 
         Column(modifier = Modifier.fillMaxSize()) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Weight(1f) ensures long status/error strings never push the SWEEP button off-screen.
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "BLEFORGE // v${BuildConfig.VERSION_NAME}",
@@ -293,8 +310,8 @@ class MainActivity : ComponentActivity() {
                         overflow = TextOverflow.Ellipsis
                     )
                     val statusText = when (val s = scanState) {
-                        ScanState.Idle -> "IDLE • ${devices.size} targets"
-                        ScanState.Scanning -> "ACTIVE SWEEP • ${devices.size} targets"
+                        ScanState.Idle -> "IDLE • ${filteredDevices.size}/${devices.size} targets"
+                        ScanState.Scanning -> "ACTIVE SWEEP • ${filteredDevices.size}/${devices.size} targets"
                         is ScanState.Throttled -> "RATE GUARD • wait ${s.retryAfterMs / 1000}s"
                         is ScanState.Error -> "ERROR • ${s.message}"
                     }
@@ -340,12 +357,33 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
+
+            // nRF Connect-style Scanner Filter Bar
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = filterQuery,
+                    onValueChange = { filterQuery = it },
+                    label = { Text("Filter name / MAC / vendor", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                FilterChip(
+                    selected = connectableOnly,
+                    onClick = { connectableOnly = !connectableOnly },
+                    label = { Text("CONN", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false) }
+                )
+            }
+
             LazyColumn(
                 modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(bottom = 12.dp)
+                contentPadding = PaddingValues(top = 6.dp, bottom = 12.dp)
             ) {
-                if (devices.isEmpty()) {
+                if (filteredDevices.isEmpty()) {
                     item(key = "scanner_empty") {
                         Surface(
                             color = BleForgeColors.Surface,
@@ -354,7 +392,11 @@ class MainActivity : ComponentActivity() {
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = if (scanState is ScanState.Scanning) "Sweeping for nearby BLE peripherals..." else "No BLE targets discovered yet — tap SWEEP to scan.",
+                                text = when {
+                                    devices.isNotEmpty() -> "No devices match current filter."
+                                    scanState is ScanState.Scanning -> "Sweeping for nearby BLE peripherals..."
+                                    else -> "No BLE targets discovered yet — tap SWEEP to scan."
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = BleForgeColors.TextSecondary,
                                 modifier = Modifier.padding(14.dp)
@@ -362,7 +404,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
-                items(devices, key = { it.address }) { device ->
+                items(filteredDevices, key = { it.address }) { device ->
                     Surface(
                         color = BleForgeColors.Surface,
                         border = BorderStroke(1.dp, BleForgeColors.Border),

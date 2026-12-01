@@ -1,7 +1,7 @@
 /*
  * ==============================================================================
  * FILE: GattInspectorScreen.kt
- * CURRENT VERSION: v1.0.26
+ * CURRENT VERSION: v1.0.28
  * CHANGELOG:
  *   - v1.0.3: Initial GATT service/characteristic list with R / W / N buttons.
  *   - v1.0.4: Added ByteDiffGrid for live packet byte-diff highlighting.
@@ -20,12 +20,15 @@
  *              READY / REFUSED / DISCONNECTED + CANCEL/DISCONNECT/RETRY), plus a
  *              GATT TABLE | LOG mode switcher with VERBOSE/DEBUG/INFO/WARN/ERROR
  *              filter chips and selectable timestamped monospace log viewer.
+ *   - v1.0.28: Added expandable/collapsible Service cards, expandable Descriptors
+ *              with R (read) support (0x2901/0x2902/0x2904), characteristic property
+ *              badges, and expandable Connection Info & Priority controls.
  *
  * HOW THIS SCREEN WORKS:
- *   - Displays real-time BLE connection state with 1-tap Cancel/Disconnect/Retry.
- *   - Lets the user toggle between GATT TABLE (service/characteristic explorer +
- *     Command Composer) and LOG (nRF Connect-style filterable BLE stack log).
- *   - Resolves every discovered Service/Characteristic UUID against Room's known_uuids.
+ *   - Displays real-time BLE connection state with 1-tap Cancel/Disconnect/Retry
+ *     and expandable Connection Info (Bond, MTU, Priority HIGH/BALANCED/LOW_POWER).
+ *   - Lets the user toggle between GATT TABLE (expandable services, characteristics,
+ *     descriptors, and Command Composer) and LOG (nRF Connect-style BLE stack log).
  * ==============================================================================
  */
 package com.bleforge.feature.inspector
@@ -33,6 +36,7 @@ package com.bleforge.feature.inspector
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -45,8 +49,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bleforge.core.database.KnownUuidDao
@@ -64,8 +68,8 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * nRF Connect-style GATT connection tab with live status controls, GATT table
- * explorer, Command Composer, and filterable VERBOSE/DEBUG/INFO/WARN/ERROR logger.
+ * nRF Connect-style GATT connection tab with expandable services & descriptors,
+ * connection parameter controls, Command Composer, and filterable BLE logger.
  */
 @Composable
 fun GattInspectorScreen(
@@ -75,6 +79,7 @@ fun GattInspectorScreen(
     modifier: Modifier = Modifier
 ) {
     val connState by connectionManager.connectionState.collectAsStateWithLifecycle()
+    val bondState by connectionManager.bondState.collectAsStateWithLifecycle()
     val targetAddr by connectionManager.targetAddress.collectAsStateWithLifecycle()
     val services by connectionManager.discoveredServices.collectAsStateWithLifecycle()
     val knownList by knownUuidDao.observeAllUuids().collectAsStateWithLifecycle(initialValue = emptyList())
@@ -86,6 +91,7 @@ fun GattInspectorScreen(
 
     // Persist tab mode (GATT TABLE vs LOG), log filter level, composer inputs, and captured bytes.
     var showLogPane by rememberSaveable { mutableStateOf(false) }
+    var showConnDetails by rememberSaveable { mutableStateOf(false) }
     var minLogLevelName by rememberSaveable { mutableStateOf(BleLogLevel.DEBUG.name) }
     val minLogLevel = BleLogLevel.entries.firstOrNull { it.name == minLogLevelName } ?: BleLogLevel.DEBUG
 
@@ -108,6 +114,9 @@ fun GattInspectorScreen(
     }
     var syncing by remember { mutableStateOf(false) }
 
+    val expandedServices = remember { mutableStateMapOf<String, Boolean>() }
+    val expandedChars = remember { mutableStateMapOf<String, Boolean>() }
+
     val encodedPreview = remember(rawInput, selectedDataType) {
         PayloadEncoder.encode(rawInput, selectedDataType)
     }
@@ -124,7 +133,7 @@ fun GattInspectorScreen(
         verticalArrangement = Arrangement.spacedBy(8.dp),
         contentPadding = PaddingValues(vertical = 12.dp)
     ) {
-        // nRF Connect-style Live Connection Status Card
+        // nRF Connect-style Live Connection Status & Parameters Card
         item(key = "connection_status_card") {
             val (connLabel, connColor) = when (val s = connState) {
                 ConnectionState.Disconnected -> "DISCONNECTED" to BleForgeColors.TextSecondary
@@ -141,53 +150,84 @@ fun GattInspectorScreen(
                 shape = MaterialTheme.shapes.small,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    modifier = Modifier.padding(10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = connLabel,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = connColor,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (!targetAddr.isNullOrBlank() && connState is ConnectionState.Disconnected) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { showConnDetails = !showConnDetails }
+                        ) {
                             Text(
-                                text = "Last target: $targetAddr",
+                                text = connLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = connColor,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Bond: ${bondState.name} • Services: ${services.size} • ${if (showConnDetails) "▾ Hide params" else "▸ Connection params"}",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = BleForgeColors.TextSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
+                        when (connState) {
+                            is ConnectionState.Connecting,
+                            is ConnectionState.Connected,
+                            is ConnectionState.Discovering,
+                            is ConnectionState.Ready -> {
+                                OutlinedButton(onClick = {
+                                    streamScope.launch { connectionManager.disconnectAndClose() }
+                                }) {
+                                    Text(
+                                        text = if (connState is ConnectionState.Connecting) "CANCEL" else "DISCONNECT",
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                            is ConnectionState.Error,
+                            ConnectionState.Disconnected -> {
+                                if (!targetAddr.isNullOrBlank()) {
+                                    Button(onClick = {
+                                        streamScope.launch { connectionManager.retryLastConnection() }
+                                    }) { Text("CONNECT", maxLines = 1, softWrap = false) }
+                                }
+                            }
+                            is ConnectionState.Disconnecting -> Unit
+                        }
                     }
-                    when (connState) {
-                        is ConnectionState.Connecting,
-                        is ConnectionState.Connected,
-                        is ConnectionState.Discovering,
-                        is ConnectionState.Ready -> {
+
+                    if (showConnDetails) {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
                             OutlinedButton(onClick = {
-                                streamScope.launch { connectionManager.disconnectAndClose() }
-                            }) {
-                                Text(
-                                    text = if (connState is ConnectionState.Connecting) "CANCEL" else "DISCONNECT",
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
+                                scope.launch {
+                                    if (bondState == BondState.BONDED) connectionManager.unbond()
+                                    else connectionManager.bond()
+                                }
+                            }) { Text(if (bondState == BondState.BONDED) "UNBOND" else "PAIR / BOND", maxLines = 1, softWrap = false) }
+                            OutlinedButton(onClick = {
+                                scope.launch { connectionManager.refreshGattCache() }
+                            }) { Text("REFRESH CACHE", maxLines = 1, softWrap = false) }
+                            OutlinedButton(onClick = {
+                                scope.launch { connectionManager.requestPriority(1) } // CONNECTION_PRIORITY_HIGH
+                            }) { Text("PRIO HIGH", maxLines = 1, softWrap = false) }
+                            OutlinedButton(onClick = {
+                                scope.launch { connectionManager.requestPriority(0) } // CONNECTION_PRIORITY_BALANCED
+                            }) { Text("PRIO BALANCED", maxLines = 1, softWrap = false) }
+                            OutlinedButton(onClick = {
+                                scope.launch { connectionManager.requestPriority(2) } // CONNECTION_PRIORITY_LOW_POWER
+                            }) { Text("PRIO LOW", maxLines = 1, softWrap = false) }
                         }
-                        is ConnectionState.Error,
-                        ConnectionState.Disconnected -> {
-                            if (!targetAddr.isNullOrBlank()) {
-                                Button(onClick = {
-                                    streamScope.launch { connectionManager.retryLastConnection() }
-                                }) { Text("CONNECT", maxLines = 1, softWrap = false) }
-                            }
-                        }
-                        is ConnectionState.Disconnecting -> Unit
                     }
                 }
             }
@@ -251,7 +291,6 @@ fun GattInspectorScreen(
         }
 
         if (showLogPane) {
-            // nRF Connect-style Log Level Filter Chips
             item(key = "log_filters") {
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -326,7 +365,6 @@ fun GattInspectorScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        // Data Type Selector
                         Row(
                             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -340,7 +378,6 @@ fun GattInspectorScreen(
                             }
                         }
 
-                        // Request (ACK) vs Command (No-ACK) Toggle
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -356,7 +393,6 @@ fun GattInspectorScreen(
                         }
                         Text(selectedWriteMode.guidance, style = MaterialTheme.typography.labelMedium, color = BleForgeColors.TextSecondary)
 
-                        // Preset Commands (AT & Binary)
                         Row(
                             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -416,7 +452,9 @@ fun GattInspectorScreen(
             }
 
             items(services, key = { it.uuid }) { service ->
-                val svcKnown = knownMap[service.uuid.toString().lowercase()]
+                val svcKey = service.uuid.toString()
+                val svcExpanded = expandedServices[svcKey] ?: true
+                val svcKnown = knownMap[svcKey.lowercase()]
                 Surface(
                     color = BleForgeColors.Surface,
                     border = BorderStroke(1.dp, BleForgeColors.Border),
@@ -424,88 +462,162 @@ fun GattInspectorScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = svcKnown?.let { "${it.name} (${service.uuid.toString().substring(0, 8)})" } ?: "SVC ${service.uuid}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = BleForgeColors.Secondary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        service.characteristics.forEach { ch ->
-                            val chKnown = knownMap[ch.uuid.toString().lowercase()]
-                            Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { expandedServices[svcKey] = !svcExpanded },
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = chKnown?.name ?: ch.uuid.toString().substring(0, 8),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = if (chKnown?.isUserDiscovered == true) BleForgeColors.Primary else BleForgeColors.TextPrimary,
-                                    maxLines = 2,
+                                    text = "${if (svcExpanded) "▾" else "▸"} ${svcKnown?.name ?: "Unknown Service"}",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = BleForgeColors.Secondary,
+                                    maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                if (chKnown != null) {
+                                Text(
+                                    text = "UUID: $svcKey • ${service.characteristics.size} chars",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = BleForgeColors.TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        if (svcExpanded) {
+                            service.characteristics.forEach { ch ->
+                                val chKey = "${svcKey}_${ch.uuid}"
+                                val chKnown = knownMap[ch.uuid.toString().lowercase()]
+                                val descExpanded = expandedChars[chKey] ?: false
+                                val propsText = buildList {
+                                    if (ch.isReadable) add("READ")
+                                    if (ch.isWritable) add("WRITE")
+                                    if (ch.isWritableNoResponse) add("WRITE_NO_RSP")
+                                    if (ch.isNotifiable) add("NOTIFY")
+                                    if (ch.isIndicatable) add("INDICATE")
+                                }.joinToString(" | ")
+
+                                Column(modifier = Modifier.fillMaxWidth().padding(start = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text(
-                                        text = "${chKnown.decodeFormat} • ${chKnown.functionNotes}",
+                                        text = chKnown?.name ?: "Characteristic ${ch.uuid.toString().substring(0, 8)}",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = if (chKnown?.isUserDiscovered == true) BleForgeColors.Primary else BleForgeColors.TextPrimary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "UUID: ${ch.uuid} • $propsText",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = BleForgeColors.TextSecondary,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                }
-                                FlowRow(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
-                                    if (ch.isReadable) TextButton(onClick = {
-                                        scope.launch {
-                                            connectionManager.readCharacteristic(ch.serviceUuid, ch.uuid).fold(
-                                                onSuccess = { b ->
+                                    if (chKnown != null) {
+                                        Text(
+                                            text = "${chKnown.decodeFormat} • ${chKnown.functionNotes}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = BleForgeColors.TextSecondary,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    FlowRow(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        if (ch.isReadable) TextButton(onClick = {
+                                            scope.launch {
+                                                connectionManager.readCharacteristic(ch.serviceUuid, ch.uuid).fold(
+                                                    onSuccess = { b ->
+                                                        previousBytes = currentBytes
+                                                        currentBytes = b
+                                                        statusLine = "READ ${chKnown?.name ?: ch.name} (${b.size}B)"
+                                                    },
+                                                    onFailure = { e -> statusLine = "READ ERR: ${e.message}" }
+                                                )
+                                            }
+                                        }) { Text("R", maxLines = 1, softWrap = false) }
+
+                                        if (ch.isWritable || ch.isWritableNoResponse) TextButton(onClick = {
+                                            scope.launch {
+                                                val bytes = encodedPreview.getOrElse {
+                                                    statusLine = "Invalid payload: ${it.message}"
+                                                    return@launch
+                                                }
+                                                val useResponse = when {
+                                                    selectedWriteMode.withResponse && ch.isWritable -> true
+                                                    !selectedWriteMode.withResponse && ch.isWritableNoResponse -> false
+                                                    else -> ch.isWritable
+                                                }
+                                                statusLine = connectionManager.writeCharacteristic(ch.serviceUuid, ch.uuid, bytes, useResponse).fold(
+                                                    onSuccess = { "SENT ${bytes.size}B (${if (useResponse) "REQ" else "CMD"}) -> ${chKnown?.name ?: ch.name}" },
+                                                    onFailure = { e -> "WRITE ERR: ${e.message}" }
+                                                )
+                                            }
+                                        }) { Text("W", maxLines = 1, softWrap = false) }
+
+                                        if (ch.isNotifiable || ch.isIndicatable) TextButton(onClick = {
+                                            activeNotifyJob?.cancel()
+                                            activeNotifyJob = streamScope.launch {
+                                                statusLine = "SUBSCRIBED -> ${chKnown?.name ?: ch.name}"
+                                                connectionManager.observeNotifications(ch.serviceUuid, ch.uuid).collect { b ->
                                                     previousBytes = currentBytes
                                                     currentBytes = b
-                                                    statusLine = "READ ${chKnown?.name ?: ch.name} (${b.size}B)"
-                                                },
-                                                onFailure = { e -> statusLine = "READ ERR: ${e.message}" }
-                                            )
-                                        }
-                                    }) { Text("R", maxLines = 1, softWrap = false) }
-
-                                    if (ch.isWritable || ch.isWritableNoResponse) TextButton(onClick = {
-                                        scope.launch {
-                                            val bytes = encodedPreview.getOrElse {
-                                                statusLine = "Invalid payload: ${it.message}"
-                                                return@launch
+                                                    statusLine = "NOTIFY ${chKnown?.name ?: ch.name} (${b.size}B)"
+                                                }
                                             }
-                                            val useResponse = when {
-                                                selectedWriteMode.withResponse && ch.isWritable -> true
-                                                !selectedWriteMode.withResponse && ch.isWritableNoResponse -> false
-                                                else -> ch.isWritable
-                                            }
-                                            statusLine = connectionManager.writeCharacteristic(ch.serviceUuid, ch.uuid, bytes, useResponse).fold(
-                                                onSuccess = { "SENT ${bytes.size}B (${if (useResponse) "REQ" else "CMD"}) -> ${chKnown?.name ?: ch.name}" },
-                                                onFailure = { e -> "WRITE ERR: ${e.message}" }
-                                            )
-                                        }
-                                    }) { Text("W", maxLines = 1, softWrap = false) }
+                                        }) { Text("N", maxLines = 1, softWrap = false) }
 
-                                    if (ch.isNotifiable || ch.isIndicatable) TextButton(onClick = {
-                                        activeNotifyJob?.cancel()
-                                        activeNotifyJob = streamScope.launch {
-                                            statusLine = "SUBSCRIBED -> ${chKnown?.name ?: ch.name}"
-                                            connectionManager.observeNotifications(ch.serviceUuid, ch.uuid).collect { b ->
-                                                previousBytes = currentBytes
-                                                currentBytes = b
-                                                statusLine = "NOTIFY ${chKnown?.name ?: ch.name} (${b.size}B)"
-                                            }
+                                        if (ch.descriptors.isNotEmpty()) TextButton(onClick = {
+                                            expandedChars[chKey] = !descExpanded
+                                        }) {
+                                            Text("${if (descExpanded) "▾" else "▸"} DESC (${ch.descriptors.size})", maxLines = 1, softWrap = false)
                                         }
-                                    }) { Text("N", maxLines = 1, softWrap = false) }
 
-                                    TextButton(onClick = { editingCharUuid = ch.uuid.toString() }) {
-                                        Text("+DB", maxLines = 1, softWrap = false)
+                                        TextButton(onClick = { editingCharUuid = ch.uuid.toString() }) {
+                                            Text("+DB", maxLines = 1, softWrap = false)
+                                        }
+
+                                        if (chKnown == null) TextButton(onClick = {
+                                            val url = "https://www.google.com/search?q=\"${ch.uuid}\"+bluetooth+gatt"
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                        }) { Text("WEB", maxLines = 1, softWrap = false) }
                                     }
 
-                                    if (chKnown == null) TextButton(onClick = {
-                                        val url = "https://www.google.com/search?q=\"${ch.uuid}\"+bluetooth+gatt"
-                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                                    }) { Text("WEB", maxLines = 1, softWrap = false) }
+                                    if (descExpanded) {
+                                        ch.descriptors.forEach { desc ->
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth().padding(start = 12.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = desc.name,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = BleForgeColors.TextSecondary,
+                                                    modifier = Modifier.weight(1f),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                TextButton(onClick = {
+                                                    scope.launch {
+                                                        connectionManager.readDescriptor(desc.serviceUuid, desc.charUuid, desc.uuid).fold(
+                                                            onSuccess = { b ->
+                                                                previousBytes = currentBytes
+                                                                currentBytes = b
+                                                                statusLine = "READ DESC ${desc.name} (${b.size}B)"
+                                                            },
+                                                            onFailure = { e -> statusLine = "DESC ERR: ${e.message}" }
+                                                        )
+                                                    }
+                                                }) { Text("R", maxLines = 1, softWrap = false) }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
